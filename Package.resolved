@@ -1,0 +1,15 @@
+{
+  "originHash" : "56666b67b5af43dc519db8b8559750650f4e0d1d17b44dbdd379dae82a73b82d",
+  "pins" : [
+    {
+      "identity" : "app-sales-overview",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/k4lb1/app-sales-overview.git",
+      "state" : {
+        "branch" : "main",
+        "revision" : "16aac194f09967c75db3746412612d020b0fa713"
+      }
+    }
+  ],
+  "version" : 3
+}
