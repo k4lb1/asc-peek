@@ -25,7 +25,7 @@ mkdir -p ~/.appstoreconnect
 ```sh
 swift run asc-peek                       # apps, version states, newest reviews
 swift run asc-peek sales [yyyy-MM-dd]    # daily sales summary (default: yesterday)
-swift run asc-peek discovery             # store analytics per app
+swift run asc-peek discovery [days]      # impressions, page views, gets per app and day
 swift run asc-peek request-analytics     # ask Apple to produce ongoing analytics reports
 swift run asc-peek raw /v1/apps limit=5  # any GET request, pretty-printed
 swift run asc-peek patch <path> <file>   # send the JSON in <file> as a change

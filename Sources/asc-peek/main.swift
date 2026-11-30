@@ -10,7 +10,7 @@ let usage = """
            swift run asc-peek delete <path>       removes a resource, e.g. a screenshot
            swift run asc-peek sales [yyyy-MM-dd]  the daily sales summary (default: yesterday)
            swift run asc-peek request-analytics   asks Apple to produce ongoing analytics reports for every app
-           swift run asc-peek discovery           the store analytics instances per app, and the first lines
+           swift run asc-peek discovery [days]    impressions, page views and gets per app and day (default: 14 days)
            swift run asc-peek report <path> k=v … any gzipped report, e.g. report /v1/financeReports filter[reportType]=FINANCIAL …
     """
 
@@ -100,19 +100,72 @@ func run(_ arguments: ArraySlice<String>) async throws {
             print("\(app.name): requested")
         }
 
-    case ("discovery", 0):
-        for app in try await client.apps() {
-            let request = try await client.ensureAnalyticsRequest(appID: app.id)
-            let instances = try await client.reportInstances(requestID: request, name: Client.discoveryReport)
-            print("\(app.name): \(instances.count) days")
-            if let newest = instances.first {
-                for row in try await client.discoveryRows(instanceID: newest.id).prefix(5) { print("   \(row)") }
-            }
-        }
+    case ("discovery", 0...1):
+        guard let days = Int(rest.first ?? "14"), days > 0 else { throw Failure(description: usage) }
+        try await discovery(client, days: days)
 
     default:
         throw Failure(description: usage)
     }
+}
+
+/// Store analytics per app and day: unique impressions, unique product page views, and "Get" taps.
+/// Apple sends one instance per processing day, and an instance can hold lines for earlier days too;
+/// when the same line comes twice, the newer instance wins, so nothing is counted twice.
+func discovery(_ client: Client, days: Int) async throws {
+    let formatter = DateFormatter()
+    formatter.dateFormat = "yyyy-MM-dd"
+    formatter.timeZone = TimeZone(identifier: "America/Los_Angeles")
+    let oldest = formatter.string(from: Date().addingTimeInterval(-Double(days) * 86_400))
+
+    let apps = try await client.apps()
+    let rowsByApp = try await withThrowingTaskGroup(of: (String, [DiscoveryRow]).self) { group in
+        for app in apps {
+            group.addTask {
+                let request = try await client.ensureAnalyticsRequest(appID: app.id)
+                // Newest first; an instance processed before `oldest` can't hold a day we show.
+                let instances = try await client.reportInstances(requestID: request, name: Client.discoveryReport)
+                    .filter { $0.day >= oldest }
+                var lines: [String: DiscoveryRow] = [:]
+                for instance in instances.reversed() {
+                    for row in try await client.discoveryRows(instanceID: instance.id) where row.date >= oldest {
+                        let key = [row.date, row.event, row.pageType, row.sourceType, row.engagementType, row.territory].joined(separator: "|")
+                        lines[key] = row
+                    }
+                }
+                return (app.id, Array(lines.values))
+            }
+        }
+        return try await group.reduce(into: [:]) { $0[$1.0] = $1.1 }
+    }
+
+    func column(_ text: String) -> String { text.padding(toLength: 12, withPad: " ", startingAt: 0) }
+    func number(_ value: Int) -> String { String(value).leftPadded(12) }
+
+    print("Last \(days) days, Pacific time. Impressions and page views count devices; gets count taps on Get.\n")
+    for app in apps {
+        let rows = rowsByApp[app.id] ?? []
+        guard !rows.isEmpty else {
+            print("\(app.name): no data yet\n")
+            continue
+        }
+        print(app.name)
+        print("   " + column("day") + ["impressions", "page views", "gets"].map { $0.leftPadded(12) }.joined())
+        var total = (impressions: 0, views: 0, gets: 0)
+        for day in Set(rows.map(\.date)).sorted() {
+            let today = rows.filter { $0.date == day }
+            let impressions = today.filter { $0.event == "Impression" }.reduce(0) { $0 + $1.uniqueCounts }
+            let views = today.filter { $0.event == "Page view" && $0.pageType == "Product page" }.reduce(0) { $0 + $1.uniqueCounts }
+            let gets = today.filter { $0.event == "Tap" && $0.engagementType == "Get" }.reduce(0) { $0 + $1.counts }
+            total = (total.impressions + impressions, total.views + views, total.gets + gets)
+            print("   " + column(day) + [impressions, views, gets].map(number).joined())
+        }
+        print("   " + column("total") + [total.impressions, total.views, total.gets].map(number).joined() + "\n")
+    }
+}
+
+extension String {
+    func leftPadded(_ width: Int) -> String { String(repeating: " ", count: max(0, width - count)) + self }
 }
 
 func overview(_ client: Client) async throws {
